@@ -1,0 +1,1887 @@
+                <div class="subsection">
+                    <h3>Array Analytics</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Most common tags</span>
+<span class="keyword">SELECT</span>
+    tag,
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> frequency
+<span class="keyword">FROM</span> products, <span class="function">unnest</span>(tags) <span class="keyword">AS</span> tag
+<span class="keyword">GROUP BY</span> tag
+<span class="keyword">ORDER BY</span> frequency <span class="keyword">DESC</span>
+<span class="keyword">LIMIT</span> 10;
+
+<span class="comment">-- Products with most tags</span>
+<span class="keyword">SELECT</span>
+    name,
+    <span class="function">array_length</span>(tags, 1) <span class="keyword">AS</span> tag_count
+<span class="keyword">FROM</span> products
+<span class="keyword">ORDER BY</span> tag_count <span class="keyword">DESC</span>;
+
+<span class="comment">-- Average array length</span>
+<span class="keyword">SELECT</span>
+    <span class="function">AVG</span>(<span class="function">array_length</span>(tags, 1)) <span class="keyword">AS</span> avg_tags_per_product
+<span class="keyword">FROM</span> products;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 16: ETL Patterns -->
+        <div class="section">
+            <div class="section-header">
+                <h2>16. ETL Patterns</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Extract - Loading Data</h3>
+                    <p>Pull data from various sources.</p>
+                    <div class="code-block">
+<code><span class="comment">-- From CSV file</span>
+<span class="keyword">COPY</span> raw_sales(date, product, amount)
+<span class="keyword">FROM</span> <span class="string">'/path/to/sales.csv'</span>
+<span class="keyword">WITH</span> (<span class="keyword">FORMAT</span> csv, <span class="keyword">HEADER</span> true);
+
+<span class="comment">-- From another table</span>
+<span class="keyword">INSERT INTO</span> staging_orders
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> source_orders
+<span class="keyword">WHERE</span> created_at >= <span class="keyword">CURRENT_DATE</span> - <span class="keyword">INTERVAL</span> <span class="string">'1 day'</span>;
+
+<span class="comment">-- Using Foreign Data Wrapper</span>
+<span class="keyword">CREATE EXTENSION</span> postgres_fdw;
+
+<span class="keyword">CREATE SERVER</span> remote_db
+<span class="keyword">FOREIGN DATA WRAPPER</span> postgres_fdw
+<span class="keyword">OPTIONS</span> (host <span class="string">'remote.server.com'</span>, dbname <span class="string">'production'</span>);
+
+<span class="keyword">CREATE FOREIGN TABLE</span> remote_sales (
+    id <span class="keyword">INTEGER</span>,
+    amount <span class="keyword">NUMERIC</span>,
+    sale_date <span class="keyword">DATE</span>
+) <span class="keyword">SERVER</span> remote_db;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Transform - Data Processing</h3>
+                    <p>Clean and transform loaded data.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Staging to production pipeline</span>
+<span class="keyword">WITH</span> cleaned <span class="keyword">AS</span> (
+    <span class="keyword">SELECT</span>
+        <span class="function">TRIM</span>(customer_name) <span class="keyword">AS</span> customer_name,
+        <span class="function">UPPER</span>(email) <span class="keyword">AS</span> email,
+        <span class="function">COALESCE</span>(phone, <span class="string">'N/A'</span>) <span class="keyword">AS</span> phone,
+        amount::NUMERIC(10,2) <span class="keyword">AS</span> amount,
+        <span class="function">TO_TIMESTAMP</span>(date_string, <span class="string">'YYYY-MM-DD'</span>) <span class="keyword">AS</span> order_date
+    <span class="keyword">FROM</span> staging_orders
+    <span class="keyword">WHERE</span> amount > 0  <span class="comment">-- Filter invalid records</span>
+),
+enriched <span class="keyword">AS</span> (
+    <span class="keyword">SELECT</span>
+        c.*,
+        <span class="keyword">CASE</span>
+            <span class="keyword">WHEN</span> c.amount > 1000 <span class="keyword">THEN</span> <span class="string">'Premium'</span>
+            <span class="keyword">WHEN</span> c.amount > 500 <span class="keyword">THEN</span> <span class="string">'Standard'</span>
+            <span class="keyword">ELSE</span> <span class="string">'Basic'</span>
+        <span class="keyword">END</span> <span class="keyword">AS</span> tier,
+        <span class="function">MD5</span>(c.email) <span class="keyword">AS</span> customer_hash
+    <span class="keyword">FROM</span> cleaned c
+)
+<span class="keyword">INSERT INTO</span> production_orders
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> enriched;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Load - Upsert Patterns</h3>
+                    <div class="code-block">
+<code><span class="comment">-- INSERT ... ON CONFLICT (Upsert)</span>
+<span class="keyword">INSERT INTO</span> customer_summary (
+    customer_id, 
+    total_orders, 
+    total_spent, 
+    last_order_date
+)
+<span class="keyword">SELECT</span>
+    customer_id,
+    <span class="function">COUNT</span>(*),
+    <span class="function">SUM</span>(amount),
+    <span class="function">MAX</span>(order_date)
+<span class="keyword">FROM</span> orders
+<span class="keyword">GROUP BY</span> customer_id
+<span class="keyword">ON CONFLICT</span> (customer_id)
+<span class="keyword">DO UPDATE SET</span>
+    total_orders = <span class="keyword">EXCLUDED</span>.total_orders,
+    total_spent = <span class="keyword">EXCLUDED</span>.total_spent,
+    last_order_date = <span class="keyword">EXCLUDED</span>.last_order_date,
+    updated_at = <span class="keyword">CURRENT_TIMESTAMP</span>;
+
+<span class="comment">-- Merge pattern (delete + insert)</span>
+<span class="keyword">BEGIN</span>;
+<span class="keyword">DELETE FROM</span> daily_summary 
+<span class="keyword">WHERE</span> summary_date = <span class="keyword">CURRENT_DATE</span>;
+
+<span class="keyword">INSERT INTO</span> daily_summary
+<span class="keyword">SELECT</span> <span class="keyword">CURRENT_DATE</span>, <span class="function">COUNT</span>(*), <span class="function">SUM</span>(amount)
+<span class="keyword">FROM</span> orders
+<span class="keyword">WHERE</span> order_date = <span class="keyword">CURRENT_DATE</span>;
+<span class="keyword">COMMIT</span>;</code>
+                    </div>
+                    <div class="note">🔄 Use ON CONFLICT for incremental loads</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Scheduling with pg_cron</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Enable pg_cron extension</span>
+<span class="keyword">CREATE EXTENSION</span> pg_cron;
+
+<span class="comment">-- Daily ETL at 2 AM</span>
+<span class="keyword">SELECT</span> cron.schedule(
+    <span class="string">'daily-etl'</span>,
+    <span class="string">'0 2 * * *'</span>,
+    <span class="string">$
+    INSERT INTO production_orders
+    SELECT * FROM etl_transform_orders()
+    $</span>
+);
+
+<span class="comment">-- Hourly incremental load</span>
+<span class="keyword">SELECT</span> cron.schedule(
+    <span class="string">'hourly-sync'</span>,
+    <span class="string">'0 * * * *'</span>,
+    <span class="string">$
+    CALL sync_recent_orders()
+    $</span>
+);
+
+<span class="comment">-- View scheduled jobs</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> cron.job;
+
+<span class="comment">-- Unschedule job</span>
+<span class="keyword">SELECT</span> cron.unschedule(<span class="string">'daily-etl'</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Error Handling & Logging</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Create ETL log table</span>
+<span class="keyword">CREATE TABLE</span> etl_log (
+    id <span class="keyword">SERIAL PRIMARY KEY</span>,
+    job_name <span class="keyword">VARCHAR</span>,
+    started_at <span class="keyword">TIMESTAMP DEFAULT CURRENT_TIMESTAMP</span>,
+    completed_at <span class="keyword">TIMESTAMP</span>,
+    rows_processed <span class="keyword">INTEGER</span>,
+    status <span class="keyword">VARCHAR</span>,
+    error_message <span class="keyword">TEXT</span>
+);
+
+<span class="comment">-- ETL procedure with logging</span>
+<span class="keyword">CREATE OR REPLACE PROCEDURE</span> run_daily_etl()
+<span class="keyword">LANGUAGE</span> plpgsql
+<span class="keyword">AS</span> $
+<span class="keyword">DECLARE</span>
+    v_log_id <span class="keyword">INTEGER</span>;
+    v_rows <span class="keyword">INTEGER</span>;
+<span class="keyword">BEGIN</span>
+    <span class="keyword">INSERT INTO</span> etl_log (job_name, status)
+    <span class="keyword">VALUES</span> (<span class="string">'daily_etl'</span>, <span class="string">'running'</span>)
+    <span class="keyword">RETURNING</span> id <span class="keyword">INTO</span> v_log_id;
+    
+    <span class="comment">-- ETL logic here</span>
+    <span class="keyword">INSERT INTO</span> production_orders
+    <span class="keyword">SELECT</span> * <span class="keyword">FROM</span> staging_orders;
+    
+    <span class="keyword">GET DIAGNOSTICS</span> v_rows = <span class="keyword">ROW_COUNT</span>;
+    
+    <span class="keyword">UPDATE</span> etl_log
+    <span class="keyword">SET</span> completed_at = <span class="keyword">CURRENT_TIMESTAMP</span>,
+        rows_processed = v_rows,
+        status = <span class="string">'success'</span>
+    <span class="keyword">WHERE</span> id = v_log_id;
+    
+<span class="keyword">EXCEPTION WHEN OTHERS THEN</span>
+    <span class="keyword">UPDATE</span> etl_log
+    <span class="keyword">SET</span> completed_at = <span class="keyword">CURRENT_TIMESTAMP</span>,
+        status = <span class="string">'failed'</span>,
+        error_message = <span class="keyword">SQLERRM</span>
+    <span class="keyword">WHERE</span> id = v_log_id;
+    <span class="keyword">RAISE</span>;
+<span class="keyword">END</span>;
+$;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 17: Data Import/Export -->
+        <div class="section">
+            <div class="section-header">
+                <h2>17. Data Import/Export</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>CSV Import</h3>
+                    <p>Load data from CSV files.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Basic CSV import</span>
+<span class="keyword">COPY</span> customers(name, email, phone)
+<span class="keyword">FROM</span> <span class="string">'/tmp/customers.csv'</span>
+<span class="keyword">WITH</span> (<span class="keyword">FORMAT</span> csv, <span class="keyword">HEADER</span> true);
+
+<span class="comment">-- With delimiter and null handling</span>
+<span class="keyword">COPY</span> orders
+<span class="keyword">FROM</span> <span class="string">'/tmp/orders.csv'</span>
+<span class="keyword">WITH</span> (
+    <span class="keyword">FORMAT</span> csv,
+    <span class="keyword">DELIMITER</span> <span class="string">','</span>,
+    <span class="keyword">NULL</span> <span class="string">''</span>,
+    <span class="keyword">HEADER</span> true,
+    <span class="keyword">ENCODING</span> <span class="string">'UTF8'</span>
+);
+
+<span class="comment">-- Import to temp table first</span>
+<span class="keyword">CREATE TEMP TABLE</span> staging_data (
+    col1 <span class="keyword">TEXT</span>,
+    col2 <span class="keyword">TEXT</span>,
+    col3 <span class="keyword">TEXT</span>
+);
+
+<span class="keyword">COPY</span> staging_data
+<span class="keyword">FROM</span> <span class="string">'/tmp/data.csv'</span>
+<span class="keyword">WITH</span> csv;
+
+<span class="comment">-- Then transform and insert</span>
+<span class="keyword">INSERT INTO</span> production_table
+<span class="keyword">SELECT</span> 
+    col1::INTEGER,
+    col2::NUMERIC,
+    <span class="function">TO_DATE</span>(col3, <span class="string">'YYYY-MM-DD'</span>)
+<span class="keyword">FROM</span> staging_data;</code>
+                    </div>
+                    <div class="note">📁 Use staging tables for validation before production</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>CSV Export</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Export to CSV</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> * <span class="keyword">FROM</span> orders
+    <span class="keyword">WHERE</span> order_date >= <span class="string">'2026-01-01'</span>
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/orders_export.csv'</span>
+<span class="keyword">WITH</span> (<span class="keyword">FORMAT</span> csv, <span class="keyword">HEADER</span> true);
+
+<span class="comment">-- With custom delimiter</span>
+<span class="keyword">COPY</span> customers <span class="keyword">TO</span> <span class="string">'/tmp/customers.tsv'</span>
+<span class="keyword">WITH</span> (<span class="keyword">DELIMITER</span> E<span class="string">'\t'</span>, <span class="keyword">FORMAT</span> text);
+
+<span class="comment">-- Export query results</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> 
+        customer_name,
+        <span class="function">COUNT</span>(*) <span class="keyword">AS</span> orders,
+        <span class="function">SUM</span>(amount) <span class="keyword">AS</span> revenue
+    <span class="keyword">FROM</span> orders
+    <span class="keyword">GROUP BY</span> customer_name
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/customer_summary.csv'</span>
+<span class="keyword">WITH</span> csv <span class="keyword">HEADER</span>;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>JSON Import/Export</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Export to JSON</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> <span class="function">row_to_json</span>(orders) 
+    <span class="keyword">FROM</span> orders
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/orders.json'</span>;
+
+<span class="comment">-- Export as JSON array</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> <span class="function">json_agg</span>(row_to_json(t))
+    <span class="keyword">FROM</span> (
+        <span class="keyword">SELECT</span> * <span class="keyword">FROM</span> customers
+        <span class="keyword">LIMIT</span> 100
+    ) t
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/customers.json'</span>;
+
+<span class="comment">-- Import JSON to JSONB column</span>
+<span class="keyword">CREATE TEMP TABLE</span> json_import (data <span class="keyword">TEXT</span>);
+
+<span class="keyword">COPY</span> json_import <span class="keyword">FROM</span> <span class="string">'/tmp/data.json'</span>;
+
+<span class="keyword">INSERT INTO</span> orders_raw (json_data)
+<span class="keyword">SELECT</span> data::jsonb 
+<span class="keyword">FROM</span> json_import;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Excel Integration (via CSV)</h3>
+                    <p>Work with Excel files through CSV conversion.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Excel typically saves as CSV
+-- Use COPY with proper encoding
+
+-- Import Excel CSV (often UTF-16)</span>
+<span class="keyword">COPY</span> excel_data
+<span class="keyword">FROM</span> <span class="string">'/tmp/excel_export.csv'</span>
+<span class="keyword">WITH</span> (
+    <span class="keyword">FORMAT</span> csv,
+    <span class="keyword">HEADER</span> true,
+    <span class="keyword">ENCODING</span> <span class="string">'UTF16'</span>
+);
+
+<span class="comment">-- Export for Excel compatibility</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> * <span class="keyword">FROM</span> report_data
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/report.csv'</span>
+<span class="keyword">WITH</span> (
+    <span class="keyword">FORMAT</span> csv,
+    <span class="keyword">HEADER</span> true,
+    <span class="keyword">FORCE_QUOTE</span> *,
+    <span class="keyword">ENCODING</span> <span class="string">'UTF8'</span>
+);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Bulk Data Operations</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Fast bulk insert</span>
+<span class="keyword">INSERT INTO</span> target_table
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> source_table;
+
+<span class="comment">-- With pg_bulkload extension (fastest)</span>
+<span class="comment">-- pg_bulkload orders.csv -i orders_table
+
+-- Parallel COPY (PostgreSQL 14+)</span>
+<span class="keyword">ALTER TABLE</span> orders <span class="keyword">SET</span> (parallel_workers = 4);
+
+<span class="comment">-- Export large tables in chunks</span>
+<span class="keyword">COPY</span> (
+    <span class="keyword">SELECT</span> * <span class="keyword">FROM</span> large_table
+    <span class="keyword">WHERE</span> id >= 0 <span class="keyword">AND</span> id < 1000000
+)
+<span class="keyword">TO</span> <span class="string">'/tmp/chunk1.csv'</span> <span class="keyword">WITH</span> csv;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 18: Partitioning for Analytics -->
+        <div class="section">
+            <div class="section-header">
+                <h2>18. Partitioning for Analytics</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Time-Series Partitioning</h3>
+                    <p>Partition by date for better query performance.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Create partitioned table</span>
+<span class="keyword">CREATE TABLE</span> sales (
+    id <span class="keyword">SERIAL</span>,
+    sale_date <span class="keyword">DATE NOT NULL</span>,
+    product_id <span class="keyword">INTEGER</span>,
+    amount <span class="keyword">NUMERIC</span>,
+    customer_id <span class="keyword">INTEGER</span>
+) <span class="keyword">PARTITION BY RANGE</span> (sale_date);
+
+<span class="comment">-- Create monthly partitions</span>
+<span class="keyword">CREATE TABLE</span> sales_2026_01 
+<span class="keyword">PARTITION OF</span> sales
+<span class="keyword">FOR VALUES FROM</span> (<span class="string">'2026-01-01'</span>) <span class="keyword">TO</span> (<span class="string">'2026-02-01'</span>);
+
+<span class="keyword">CREATE TABLE</span> sales_2026_02
+<span class="keyword">PARTITION OF</span> sales
+<span class="keyword">FOR VALUES FROM</span> (<span class="string">'2026-02-01'</span>) <span class="keyword">TO</span> (<span class="string">'2026-03-01'</span>);
+
+<span class="comment">-- Create default partition for other dates</span>
+<span class="keyword">CREATE TABLE</span> sales_default
+<span class="keyword">PARTITION OF</span> sales <span class="keyword">DEFAULT</span>;</code>
+                    </div>
+                    <div class="note">📅 Query only touches relevant partitions = faster!</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Automatic Partition Creation</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Function to create partitions</span>
+<span class="keyword">CREATE OR REPLACE FUNCTION</span> create_monthly_partition(
+    table_name <span class="keyword">TEXT</span>,
+    partition_date <span class="keyword">DATE</span>
+)
+<span class="keyword">RETURNS VOID AS</span> $
+<span class="keyword">DECLARE</span>
+    partition_name <span class="keyword">TEXT</span>;
+    start_date <span class="keyword">DATE</span>;
+    end_date <span class="keyword">DATE</span>;
+<span class="keyword">BEGIN</span>
+    start_date := <span class="function">DATE_TRUNC</span>(<span class="string">'month'</span>, partition_date);
+    end_date := start_date + <span class="keyword">INTERVAL</span> <span class="string">'1 month'</span>;
+    partition_name := table_name || <span class="string">'_'</span> || 
+                      <span class="function">TO_CHAR</span>(start_date, <span class="string">'YYYY_MM'</span>);
+    
+    <span class="keyword">EXECUTE FORMAT</span>(
+        <span class="string">'CREATE TABLE IF NOT EXISTS %I 
+         PARTITION OF %I 
+         FOR VALUES FROM (%L) TO (%L)'</span>,
+        partition_name,
+        table_name,
+        start_date,
+        end_date
+    );
+    
+    <span class="comment">-- Create indexes on partition</span>
+    <span class="keyword">EXECUTE FORMAT</span>(
+        <span class="string">'CREATE INDEX IF NOT EXISTS %I 
+         ON %I (sale_date, customer_id)'</span>,
+        partition_name || <span class="string">'_idx'</span>,
+        partition_name
+    );
+<span class="keyword">END</span>;
+$ <span class="keyword">LANGUAGE</span> plpgsql;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Range Partitioning</h3>
+                    <p>Partition by value ranges.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Partition by customer tier</span>
+<span class="keyword">CREATE TABLE</span> customers (
+    id <span class="keyword">SERIAL</span>,
+    name <span class="keyword">VARCHAR</span>,
+    lifetime_value <span class="keyword">NUMERIC NOT NULL</span>
+) <span class="keyword">PARTITION BY RANGE</span> (lifetime_value);
+
+<span class="keyword">CREATE TABLE</span> customers_bronze
+<span class="keyword">PARTITION OF</span> customers
+<span class="keyword">FOR VALUES FROM</span> (0) <span class="keyword">TO</span> (1000);
+
+<span class="keyword">CREATE TABLE</span> customers_silver
+<span class="keyword">PARTITION OF</span> customers
+<span class="keyword">FOR VALUES FROM</span> (1000) <span class="keyword">TO</span> (10000);
+
+<span class="keyword">CREATE TABLE</span> customers_gold
+<span class="keyword">PARTITION OF</span> customers
+<span class="keyword">FOR VALUES FROM</span> (10000) <span class="keyword">TO</span> (100000);
+
+<span class="keyword">CREATE TABLE</span> customers_platinum
+<span class="keyword">PARTITION OF</span> customers
+<span class="keyword">FOR VALUES FROM</span> (100000) <span class="keyword">TO</span> (<span class="keyword">MAXVALUE</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>List Partitioning</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Partition by region/category</span>
+<span class="keyword">CREATE TABLE</span> orders (
+    id <span class="keyword">SERIAL</span>,
+    region <span class="keyword">VARCHAR NOT NULL</span>,
+    order_date <span class="keyword">DATE</span>,
+    amount <span class="keyword">NUMERIC</span>
+) <span class="keyword">PARTITION BY LIST</span> (region);
+
+<span class="keyword">CREATE TABLE</span> orders_us
+<span class="keyword">PARTITION OF</span> orders
+<span class="keyword">FOR VALUES IN</span> (<span class="string">'US'</span>, <span class="string">'USA'</span>, <span class="string">'United States'</span>);
+
+<span class="keyword">CREATE TABLE</span> orders_eu
+<span class="keyword">PARTITION OF</span> orders
+<span class="keyword">FOR VALUES IN</span> (<span class="string">'UK'</span>, <span class="string">'DE'</span>, <span class="string">'FR'</span>, <span class="string">'IT'</span>, <span class="string">'ES'</span>);
+
+<span class="keyword">CREATE TABLE</span> orders_asia
+<span class="keyword">PARTITION OF</span> orders
+<span class="keyword">FOR VALUES IN</span> (<span class="string">'CN'</span>, <span class="string">'JP'</span>, <span class="string">'IN'</span>, <span class="string">'SG'</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Partition Maintenance</h3>
+                    <div class="code-block">
+<code><span class="comment">-- View all partitions</span>
+<span class="keyword">SELECT</span>
+    schemaname,
+    tablename,
+    pg_size_pretty(pg_total_relation_size(schemaname||<span class="string">'.'</span>||tablename))
+<span class="keyword">FROM</span> pg_tables
+<span class="keyword">WHERE</span> tablename <span class="keyword">LIKE</span> <span class="string">'sales_%'</span>
+<span class="keyword">ORDER BY</span> tablename;
+
+<span class="comment">-- Detach old partition</span>
+<span class="keyword">ALTER TABLE</span> sales
+<span class="keyword">DETACH PARTITION</span> sales_2025_01;
+
+<span class="comment">-- Archive detached partition</span>
+<span class="keyword">ALTER TABLE</span> sales_2025_01 
+<span class="keyword">SET TABLESPACE</span> archive_tablespace;
+
+<span class="comment">-- Drop old partition</span>
+<span class="keyword">DROP TABLE</span> sales_2025_01;
+
+<span class="comment">-- Attach existing table as partition</span>
+<span class="keyword">ALTER TABLE</span> sales
+<span class="keyword">ATTACH PARTITION</span> sales_2026_03
+<span class="keyword">FOR VALUES FROM</span> (<span class="string">'2026-03-01'</span>) <span class="keyword">TO</span> (<span class="string">'2026-04-01'</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Partition Pruning Benefits</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Query only touches relevant partition</span>
+<span class="keyword">EXPLAIN</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> sales
+<span class="keyword">WHERE</span> sale_date >= <span class="string">'2026-01-01'</span>
+  <span class="keyword">AND</span> sale_date < <span class="string">'2026-02-01'</span>;
+<span class="comment">-- Only scans sales_2026_01 partition!
+
+-- Aggregate across partitions</span>
+<span class="keyword">SELECT</span>
+    <span class="function">DATE_TRUNC</span>(<span class="string">'month'</span>, sale_date) <span class="keyword">AS</span> month,
+    <span class="function">SUM</span>(amount) <span class="keyword">AS</span> monthly_revenue
+<span class="keyword">FROM</span> sales
+<span class="keyword">WHERE</span> sale_date >= <span class="string">'2026-01-01'</span>
+<span class="keyword">GROUP BY</span> 1;
+
+<span class="comment">-- Benefits:
+-- ✅ Faster queries (fewer rows scanned)
+-- ✅ Easier archiving (detach old partitions)
+-- ✅ Parallel partition scans
+-- ✅ Better index performance</span></code>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        document.querySelectorAll('.section-header').forEach(header => {
+            header.addEventListener('click', () => {
+                const section = header.parentElement;
+                section.classList.toggle('active');
+            });
+        });
+        
+        // Auto-expand first section
+        document.querySelector('.section').classList.add('active');
+    </script>
+</body>
+</html><!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PostgreSQL Data Analysis Guide</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Courier New', monospace;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            color: #f0f0f0;
+            padding: 1%;
+            line-height: 1.6;
+        }
+        
+        .container {
+            max-width: 100%;
+            margin: 0 auto;
+        }
+        
+        h1 {
+            font-size: 1.2rem;
+            color: #5ff5e1;
+            text-align: center;
+            padding: 8px 0;
+            border-bottom: 2px solid #5ff5e1;
+            margin-bottom: 1%;
+            text-shadow: 0 0 10px rgba(95, 245, 225, 0.5);
+        }
+        
+        .section {
+            background: rgba(255, 255, 255, 0.05);
+            border-left: 3px solid #5ff5e1;
+            margin-bottom: 1%;
+            border-radius: 4px;
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+        }
+        
+        .section-header {
+            background: rgba(95, 245, 225, 0.12);
+            padding: 8px 1%;
+            cursor: pointer;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: all 0.3s ease;
+        }
+        
+        .section-header:hover {
+            background: rgba(95, 245, 225, 0.22);
+        }
+        
+        .section-header h2 {
+            font-size: 0.95rem;
+            color: #5ff5e1;
+            font-weight: 600;
+        }
+        
+        .toggle {
+            color: #5ff5e1;
+            font-size: 1.2rem;
+            transition: transform 0.3s ease;
+        }
+        
+        .section.active .toggle {
+            transform: rotate(180deg);
+        }
+        
+        .section-content {
+            max-height: 0;
+            overflow: hidden;
+            transition: max-height 0.3s ease;
+            padding: 0 1%;
+        }
+        
+        .section.active .section-content {
+            max-height: 3000px;
+            padding: 1%;
+        }
+        
+        .subsection {
+            margin-bottom: 1%;
+            background: rgba(0, 0, 0, 0.2);
+            padding: 8px;
+            border-radius: 4px;
+        }
+        
+        h3 {
+            font-size: 0.85rem;
+            color: #ff8787;
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+        
+        p {
+            font-size: 0.75rem;
+            margin-bottom: 6px;
+            color: #e0e0e0;
+        }
+        
+        .code-block {
+            background: #0f0f23;
+            border: 1px solid #444;
+            border-radius: 4px;
+            padding: 8px;
+            margin: 6px 0;
+            overflow-x: auto;
+            font-size: 0.7rem;
+        }
+        
+        code {
+            color: #b4f0d4;
+            font-family: 'Courier New', monospace;
+        }
+        
+        .keyword {
+            color: #ff8787;
+            font-weight: 600;
+        }
+        
+        .function {
+            color: #ffd966;
+            font-weight: 500;
+        }
+        
+        .string {
+            color: #a8e6cf;
+        }
+        
+        .comment {
+            color: #888;
+            font-style: italic;
+        }
+        
+        ul {
+            margin-left: 1%;
+            font-size: 0.75rem;
+        }
+        
+        li {
+            margin-bottom: 4px;
+            color: #e0e0e0;
+        }
+        
+        .note {
+            background: rgba(255, 215, 77, 0.15);
+            border-left: 3px solid #ffd74d;
+            padding: 6px;
+            margin: 6px 0;
+            font-size: 0.7rem;
+            border-radius: 2px;
+            color: #fff4cc;
+        }
+        
+        @media (max-width: 600px) {
+            h1 { font-size: 1rem; }
+            .section-header h2 { font-size: 0.85rem; }
+            h3 { font-size: 0.75rem; }
+            p, ul, li { font-size: 0.7rem; }
+            .code-block { font-size: 0.65rem; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📊 PostgreSQL Data Analysis Guide 2026</h1>
+        
+        <!-- Section 5: Statistical Functions -->
+        <div class="section">
+            <div class="section-header">
+                <h2>5. Statistical Functions</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>AVG - Average Values</h3>
+                    <p>Calculate mean values across datasets.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span> 
+    department,
+    <span class="function">AVG</span>(salary) <span class="keyword">AS</span> avg_salary,
+    <span class="function">ROUND</span>(<span class="function">AVG</span>(salary), 2) <span class="keyword">AS</span> rounded_avg
+<span class="keyword">FROM</span> employees
+<span class="keyword">GROUP BY</span> department;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>STDDEV - Standard Deviation</h3>
+                    <p>Measure data dispersion and variability.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    product_category,
+    <span class="function">STDDEV</span>(price) <span class="keyword">AS</span> price_stddev,
+    <span class="function">STDDEV_POP</span>(price) <span class="keyword">AS</span> population_stddev,
+    <span class="function">VARIANCE</span>(price) <span class="keyword">AS</span> price_variance
+<span class="keyword">FROM</span> products
+<span class="keyword">GROUP BY</span> product_category;</code>
+                    </div>
+                    <div class="note">💡 Use STDDEV for sample, STDDEV_POP for entire population</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>PERCENTILE - Distribution Analysis</h3>
+                    <p>Find values at specific percentiles.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    <span class="function">PERCENTILE_CONT</span>(0.5) <span class="keyword">WITHIN GROUP</span> (<span class="keyword">ORDER BY</span> salary) <span class="keyword">AS</span> median,
+    <span class="function">PERCENTILE_CONT</span>(0.25) <span class="keyword">WITHIN GROUP</span> (<span class="keyword">ORDER BY</span> salary) <span class="keyword">AS</span> q1,
+    <span class="function">PERCENTILE_CONT</span>(0.75) <span class="keyword">WITHIN GROUP</span> (<span class="keyword">ORDER BY</span> salary) <span class="keyword">AS</span> q3,
+    <span class="function">PERCENTILE_DISC</span>(0.95) <span class="keyword">WITHIN GROUP</span> (<span class="keyword">ORDER BY</span> salary) <span class="keyword">AS</span> p95
+<span class="keyword">FROM</span> employees;</code>
+                    </div>
+                    <div class="note">CONT = continuous (interpolated), DISC = discrete (actual value)</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>CORRELATION - Relationship Analysis</h3>
+                    <p>Measure linear relationships between variables.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    <span class="function">CORR</span>(advertising_spend, revenue) <span class="keyword">AS</span> correlation,
+    <span class="function">COVAR_POP</span>(advertising_spend, revenue) <span class="keyword">AS</span> covariance,
+    <span class="function">REGR_SLOPE</span>(revenue, advertising_spend) <span class="keyword">AS</span> slope,
+    <span class="function">REGR_INTERCEPT</span>(revenue, advertising_spend) <span class="keyword">AS</span> intercept
+<span class="keyword">FROM</span> marketing_data;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 6: Data Cleaning & Transformation -->
+        <div class="section">
+            <div class="section-header">
+                <h2>6. Data Cleaning & Transformation</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>CASE - Conditional Logic</h3>
+                    <p>Transform data based on conditions.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    customer_id,
+    <span class="keyword">CASE</span>
+        <span class="keyword">WHEN</span> total_purchases > 1000 <span class="keyword">THEN</span> <span class="string">'Premium'</span>
+        <span class="keyword">WHEN</span> total_purchases > 500 <span class="keyword">THEN</span> <span class="string">'Gold'</span>
+        <span class="keyword">WHEN</span> total_purchases > 100 <span class="keyword">THEN</span> <span class="string">'Silver'</span>
+        <span class="keyword">ELSE</span> <span class="string">'Bronze'</span>
+    <span class="keyword">END</span> <span class="keyword">AS</span> customer_tier
+<span class="keyword">FROM</span> customers;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>COALESCE - Handle NULLs</h3>
+                    <p>Return first non-NULL value from a list.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    product_name,
+    <span class="function">COALESCE</span>(discount_price, regular_price) <span class="keyword">AS</span> final_price,
+    <span class="function">COALESCE</span>(email, phone, <span class="string">'No Contact'</span>) <span class="keyword">AS</span> contact_method,
+    <span class="function">NULLIF</span>(quantity, 0) <span class="keyword">AS</span> safe_quantity <span class="comment">-- Returns NULL if 0</span>
+<span class="keyword">FROM</span> products;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>String Manipulation</h3>
+                    <p>Clean and transform text data.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Cleaning and formatting</span>
+<span class="keyword">SELECT</span>
+    <span class="function">TRIM</span>(customer_name) <span class="keyword">AS</span> clean_name,
+    <span class="function">UPPER</span>(<span class="function">TRIM</span>(email)) <span class="keyword">AS</span> normalized_email,
+    <span class="function">REGEXP_REPLACE</span>(phone, <span class="string">'[^0-9]'</span>, <span class="string">''</span>, <span class="string">'g'</span>) <span class="keyword">AS</span> digits_only,
+    <span class="function">SPLIT_PART</span>(email, <span class="string">'@'</span>, 2) <span class="keyword">AS</span> email_domain,
+    <span class="function">SUBSTRING</span>(product_code, 1, 3) <span class="keyword">AS</span> category_code
+<span class="keyword">FROM</span> customers;
+
+<span class="comment">-- Pattern matching</span>
+<span class="keyword">SELECT</span> *
+<span class="keyword">FROM</span> products
+<span class="keyword">WHERE</span> description <span class="keyword">~*</span> <span class="string">'premium|deluxe'</span> <span class="comment">-- Case-insensitive regex</span>
+  <span class="keyword">AND</span> sku <span class="keyword">SIMILAR TO</span> <span class="string">'[A-Z]{2}[0-9]{4}'</span>;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Data Type Conversions</h3>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    price::<span class="keyword">NUMERIC</span>(10,2) <span class="keyword">AS</span> precise_price,
+    <span class="function">TO_DATE</span>(date_string, <span class="string">'YYYY-MM-DD'</span>) <span class="keyword">AS</span> proper_date,
+    <span class="function">TO_TIMESTAMP</span>(epoch_time) <span class="keyword">AS</span> timestamp_value,
+    <span class="function">CAST</span>(quantity <span class="keyword">AS</span> <span class="keyword">VARCHAR</span>) <span class="keyword">AS</span> quantity_text
+<span class="keyword">FROM</span> raw_data;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 7: Window Functions Deep Dive -->
+        <div class="section">
+            <div class="section-header">
+                <h2>7. Window Functions Deep Dive</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>RANK & ROW_NUMBER</h3>
+                    <p>Assign rankings and row numbers to data.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    employee_name,
+    department,
+    salary,
+    <span class="function">ROW_NUMBER</span>() <span class="keyword">OVER</span> (<span class="keyword">PARTITION BY</span> department <span class="keyword">ORDER BY</span> salary <span class="keyword">DESC</span>) <span class="keyword">AS</span> row_num,
+    <span class="function">RANK</span>() <span class="keyword">OVER</span> (<span class="keyword">PARTITION BY</span> department <span class="keyword">ORDER BY</span> salary <span class="keyword">DESC</span>) <span class="keyword">AS</span> rank,
+    <span class="function">DENSE_RANK</span>() <span class="keyword">OVER</span> (<span class="keyword">PARTITION BY</span> department <span class="keyword">ORDER BY</span> salary <span class="keyword">DESC</span>) <span class="keyword">AS</span> dense_rank,
+    <span class="function">NTILE</span>(4) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> salary) <span class="keyword">AS</span> quartile
+<span class="keyword">FROM</span> employees;</code>
+                    </div>
+                    <div class="note">ROW_NUMBER = unique, RANK = gaps, DENSE_RANK = no gaps</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>LAG & LEAD - Access Adjacent Rows</h3>
+                    <p>Compare current row with previous/next rows.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    date,
+    revenue,
+    <span class="function">LAG</span>(revenue, 1) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date) <span class="keyword">AS</span> prev_day_revenue,
+    <span class="function">LEAD</span>(revenue, 1) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date) <span class="keyword">AS</span> next_day_revenue,
+    revenue - <span class="function">LAG</span>(revenue) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date) <span class="keyword">AS</span> day_over_day_change,
+    <span class="function">ROUND</span>((revenue - <span class="function">LAG</span>(revenue) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date)) / 
+          <span class="function">LAG</span>(revenue) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date) * 100, 2) <span class="keyword">AS</span> pct_change
+<span class="keyword">FROM</span> daily_sales;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Moving Averages & Running Totals</h3>
+                    <p>Calculate cumulative and rolling metrics.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    date,
+    sales,
+    <span class="comment">-- Running total</span>
+    <span class="function">SUM</span>(sales) <span class="keyword">OVER</span> (<span class="keyword">ORDER BY</span> date) <span class="keyword">AS</span> running_total,
+    
+    <span class="comment">-- 7-day moving average</span>
+    <span class="function">AVG</span>(sales) <span class="keyword">OVER</span> (
+        <span class="keyword">ORDER BY</span> date 
+        <span class="keyword">ROWS BETWEEN</span> 6 <span class="keyword">PRECEDING AND CURRENT ROW</span>
+    ) <span class="keyword">AS</span> ma_7day,
+    
+    <span class="comment">-- 30-day moving average</span>
+    <span class="function">AVG</span>(sales) <span class="keyword">OVER</span> (
+        <span class="keyword">ORDER BY</span> date 
+        <span class="keyword">ROWS BETWEEN</span> 29 <span class="keyword">PRECEDING AND CURRENT ROW</span>
+    ) <span class="keyword">AS</span> ma_30day,
+    
+    <span class="comment">-- Centered moving average</span>
+    <span class="function">AVG</span>(sales) <span class="keyword">OVER</span> (
+        <span class="keyword">ORDER BY</span> date 
+        <span class="keyword">ROWS BETWEEN</span> 3 <span class="keyword">PRECEDING AND</span> 3 <span class="keyword">FOLLOWING</span>
+    ) <span class="keyword">AS</span> centered_ma
+<span class="keyword">FROM</span> daily_sales;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Advanced Window Frames</h3>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    order_date,
+    amount,
+    <span class="comment">-- RANGE vs ROWS</span>
+    <span class="function">SUM</span>(amount) <span class="keyword">OVER</span> (
+        <span class="keyword">ORDER BY</span> order_date
+        <span class="keyword">RANGE BETWEEN INTERVAL</span> <span class="string">'7 days'</span> <span class="keyword">PRECEDING AND CURRENT ROW</span>
+    ) <span class="keyword">AS</span> range_sum,
+    
+    <span class="comment">-- First and last values in window</span>
+    <span class="function">FIRST_VALUE</span>(amount) <span class="keyword">OVER</span> (w) <span class="keyword">AS</span> first_amount,
+    <span class="function">LAST_VALUE</span>(amount) <span class="keyword">OVER</span> (w) <span class="keyword">AS</span> last_amount
+<span class="keyword">FROM</span> orders
+<span class="keyword">WINDOW</span> w <span class="keyword">AS</span> (<span class="keyword">ORDER BY</span> order_date <span class="keyword">ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING</span>);</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 8: JSONB for Analytics -->
+        <div class="section">
+            <div class="section-header">
+                <h2>8. JSONB for Analytics</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Extracting JSON Data</h3>
+                    <p>Access nested JSON fields efficiently.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    id,
+    data-><span class="string">'customer'</span>->><span class="string">'name'</span> <span class="keyword">AS</span> customer_name,
+    data-><span class="string">'order'</span>->><span class="string">'total'</span>::<span class="keyword">NUMERIC</span> <span class="keyword">AS</span> order_total,
+    data-><span class="string">'items'</span>->0->><span class="string">'product'</span> <span class="keyword">AS</span> first_product,
+    data#><span class="string">'{customer,address,city}'</span> <span class="keyword">AS</span> city
+<span class="keyword">FROM</span> orders;
+
+<span class="comment">-- -> returns JSON, ->> returns text</span>
+<span class="comment">-- #> for path array</span></code>
+                    </div>
+                    <div class="note">Use ->> for final extraction (text), -> for intermediate navigation</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Querying Arrays in JSONB</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Expand JSON arrays</span>
+<span class="keyword">SELECT</span>
+    order_id,
+    <span class="function">jsonb_array_elements</span>(data-><span class="string">'items'</span>) <span class="keyword">AS</span> item
+<span class="keyword">FROM</span> orders;
+
+<span class="comment">-- Extract array elements with keys</span>
+<span class="keyword">SELECT</span>
+    order_id,
+    item->><span class="string">'product_name'</span> <span class="keyword">AS</span> product,
+    (item->><span class="string">'quantity'</span>)::<span class="keyword">INT</span> <span class="keyword">AS</span> qty,
+    (item->><span class="string">'price'</span>)::<span class="keyword">NUMERIC</span> <span class="keyword">AS</span> price
+<span class="keyword">FROM</span> orders,
+    <span class="function">jsonb_array_elements</span>(data-><span class="string">'items'</span>) <span class="keyword">AS</span> item;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>JSONB Operators & Functions</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Check existence</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> products
+<span class="keyword">WHERE</span> data ? <span class="string">'specifications'</span>  <span class="comment">-- Has key</span>
+  <span class="keyword">AND</span> data-><span class="string">'tags'</span> ?| <span class="keyword">ARRAY</span>[<span class="string">'sale'</span>, <span class="string">'clearance'</span>]  <span class="comment">-- Has any</span>
+  <span class="keyword">AND</span> data-><span class="string">'features'</span> ?& <span class="keyword">ARRAY</span>[<span class="string">'wifi'</span>, <span class="string">'bluetooth'</span>];  <span class="comment">-- Has all</span>
+
+<span class="comment">-- Containment</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> orders
+<span class="keyword">WHERE</span> data @> <span class="string">'{"status": "completed"}'</span>::jsonb;
+
+<span class="comment">-- Get all keys</span>
+<span class="keyword">SELECT</span> <span class="function">jsonb_object_keys</span>(data) <span class="keyword">FROM</span> events;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Aggregating JSONB Data</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Aggregate into JSONB</span>
+<span class="keyword">SELECT</span>
+    customer_id,
+    <span class="function">jsonb_agg</span>(
+        <span class="function">jsonb_build_object</span>(
+            <span class="string">'product'</span>, product_name,
+            <span class="string">'amount'</span>, amount,
+            <span class="string">'date'</span>, order_date
+        )
+    ) <span class="keyword">AS</span> purchase_history
+<span class="keyword">FROM</span> orders
+<span class="keyword">GROUP BY</span> customer_id;
+
+<span class="comment">-- Build objects dynamically</span>
+<span class="keyword">SELECT</span>
+    <span class="function">jsonb_build_object</span>(
+        <span class="string">'total_sales'</span>, <span class="function">SUM</span>(amount),
+        <span class="string">'avg_sale'</span>, <span class="function">AVG</span>(amount),
+        <span class="string">'count'</span>, <span class="function">COUNT</span>(*)
+    ) <span class="keyword">AS</span> analytics
+<span class="keyword">FROM</span> sales;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Complex Nested Queries</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Flatten deeply nested JSON</span>
+<span class="keyword">WITH</span> flattened <span class="keyword">AS</span> (
+    <span class="keyword">SELECT</span>
+        user_id,
+        event_date,
+        event->><span class="string">'type'</span> <span class="keyword">AS</span> event_type,
+        prop.key <span class="keyword">AS</span> property_name,
+        prop.value <span class="keyword">AS</span> property_value
+    <span class="keyword">FROM</span> user_events,
+        <span class="function">jsonb_each</span>(event-><span class="string">'properties'</span>) <span class="keyword">AS</span> prop
+)
+<span class="keyword">SELECT</span>
+    event_type,
+    property_name,
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> occurrence_count
+<span class="keyword">FROM</span> flattened
+<span class="keyword">GROUP BY</span> event_type, property_name
+<span class="keyword">ORDER BY</span> occurrence_count <span class="keyword">DESC</span>;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 9: Query Optimization -->
+        <div class="section">
+            <div class="section-header">
+                <h2>9. Query Optimization</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>EXPLAIN - Understand Query Plans</h3>
+                    <p>Analyze how PostgreSQL executes queries.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Basic EXPLAIN</span>
+<span class="keyword">EXPLAIN</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> orders
+<span class="keyword">WHERE</span> customer_id = 1234;
+
+<span class="comment">-- EXPLAIN ANALYZE (actually runs query)</span>
+<span class="keyword">EXPLAIN ANALYZE</span>
+<span class="keyword">SELECT</span> o.order_id, c.customer_name
+<span class="keyword">FROM</span> orders o
+<span class="keyword">JOIN</span> customers c <span class="keyword">ON</span> o.customer_id = c.id
+<span class="keyword">WHERE</span> o.order_date > <span class="string">'2026-01-01'</span>;
+
+<span class="comment">-- Detailed output</span>
+<span class="keyword">EXPLAIN</span> (<span class="keyword">ANALYZE</span>, <span class="keyword">BUFFERS</span>, <span class="keyword">VERBOSE</span>)
+<span class="keyword">SELECT</span> <span class="function">COUNT</span>(*), <span class="function">AVG</span>(amount)
+<span class="keyword">FROM</span> sales;</code>
+                    </div>
+                    <div class="note">⚡ ANALYZE runs the query - test first!</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Query Optimization Tips</h3>
+                    <div class="code-block">
+<code><span class="comment">-- 1. Filter early with WHERE</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> orders
+<span class="keyword">WHERE</span> order_date > <span class="string">'2026-01-01'</span>
+  <span class="keyword">AND</span> status = <span class="string">'completed'</span>;
+
+<span class="comment">-- 2. Use EXISTS vs IN</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> customers c
+<span class="keyword">WHERE EXISTS</span> (
+    <span class="keyword">SELECT</span> 1 <span class="keyword">FROM</span> orders o
+    <span class="keyword">WHERE</span> o.customer_id = c.id
+);
+
+<span class="comment">-- 3. Avoid functions on indexes</span>
+<span class="keyword">WHERE</span> order_date >= <span class="string">'2026-01-01'</span>  <span class="comment">-- Good</span></code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Statistics Maintenance</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Update statistics</span>
+<span class="keyword">ANALYZE</span> orders;
+
+<span class="keyword">VACUUM ANALYZE</span> orders;
+
+<span class="comment">-- Check last analyze</span>
+<span class="keyword">SELECT</span> tablename, last_analyze
+<span class="keyword">FROM</span> pg_stat_user_tables;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 10: Indexing Strategies -->
+        <div class="section">
+            <div class="section-header">
+                <h2>10. Indexing Strategies</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>B-tree Indexes</h3>
+                    <p>Default index for most use cases.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Single column</span>
+<span class="keyword">CREATE INDEX</span> idx_orders_date 
+<span class="keyword">ON</span> orders(order_date);
+
+<span class="comment">-- Composite index</span>
+<span class="keyword">CREATE INDEX</span> idx_orders_customer_date 
+<span class="keyword">ON</span> orders(customer_id, order_date);
+
+<span class="comment">-- Partial index</span>
+<span class="keyword">CREATE INDEX</span> idx_active_orders 
+<span class="keyword">ON</span> orders(order_date)
+<span class="keyword">WHERE</span> status = <span class="string">'active'</span>;
+
+<span class="comment">-- Unique index</span>
+<span class="keyword">CREATE UNIQUE INDEX</span> idx_email 
+<span class="keyword">ON</span> customers(email);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>GIN Indexes - JSONB & Arrays</h3>
+                    <div class="code-block">
+<code><span class="comment">-- JSONB index</span>
+<span class="keyword">CREATE INDEX</span> idx_data_gin 
+<span class="keyword">ON</span> orders <span class="keyword">USING</span> gin(data);
+
+<span class="comment">-- Array index</span>
+<span class="keyword">CREATE INDEX</span> idx_tags 
+<span class="keyword">ON</span> products <span class="keyword">USING</span> gin(tags);
+
+<span class="comment">-- Full-text search</span>
+<span class="keyword">CREATE INDEX</span> idx_search 
+<span class="keyword">ON</span> products <span class="keyword">USING</span> gin(
+    <span class="function">to_tsvector</span>(<span class="string">'english'</span>, description)
+);</code>
+                    </div>
+                    <div class="note">📦 GIN: Perfect for @>, ?, ?&, ?| operators</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>BRIN Indexes - Time Series</h3>
+                    <div class="code-block">
+<code><span class="comment">-- BRIN for large tables</span>
+<span class="keyword">CREATE INDEX</span> idx_events_brin 
+<span class="keyword">ON</span> events <span class="keyword">USING</span> brin(event_timestamp);
+
+<span class="comment">-- Multi-column BRIN</span>
+<span class="keyword">CREATE INDEX</span> idx_logs_brin 
+<span class="keyword">ON</span> logs <span class="keyword">USING</span> brin(created_at, user_id);</code>
+                    </div>
+                    <div class="note">⚡ BRIN: Tiny size, great for timestamps</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Index Monitoring</h3>
+                    <div class="code-block">
+<code><span class="comment">-- View index sizes</span>
+<span class="keyword">SELECT</span> 
+    tablename, indexname,
+    pg_size_pretty(pg_relation_size(indexrelid))
+<span class="keyword">FROM</span> pg_stat_user_indexes
+<span class="keyword">ORDER BY</span> pg_relation_size(indexrelid) <span class="keyword">DESC</span>;
+
+<span class="comment">-- Find unused indexes</span>
+<span class="keyword">SELECT</span> indexname, idx_scan
+<span class="keyword">FROM</span> pg_stat_user_indexes
+<span class="keyword">WHERE</span> idx_scan = 0;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 11: Materialized Views -->
+        <div class="section">
+            <div class="section-header">
+                <h2>11. Materialized Views</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Create Materialized Views</h3>
+                    <p>Pre-compute expensive aggregations.</p>
+                    <div class="code-block">
+<code><span class="keyword">CREATE MATERIALIZED VIEW</span> mv_daily_sales <span class="keyword">AS</span>
+<span class="keyword">SELECT</span>
+    <span class="function">DATE</span>(order_date) <span class="keyword">AS</span> sale_date,
+    product_category,
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> order_count,
+    <span class="function">SUM</span>(amount) <span class="keyword">AS</span> total_sales
+<span class="keyword">FROM</span> orders
+<span class="keyword">GROUP BY</span> 1, 2
+<span class="keyword">WITH DATA</span>;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Index Materialized Views</h3>
+                    <div class="code-block">
+<code><span class="keyword">CREATE UNIQUE INDEX</span> idx_mv_pk
+<span class="keyword">ON</span> mv_daily_sales(sale_date, product_category);
+
+<span class="keyword">CREATE INDEX</span> idx_mv_date
+<span class="keyword">ON</span> mv_daily_sales(sale_date);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Refresh Strategies</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Full refresh (locks)</span>
+<span class="keyword">REFRESH MATERIALIZED VIEW</span> mv_daily_sales;
+
+<span class="comment">-- Concurrent (no lock, needs unique index)</span>
+<span class="keyword">REFRESH MATERIALIZED VIEW CONCURRENTLY</span> 
+mv_daily_sales;
+
+<span class="comment">-- Schedule with pg_cron</span>
+<span class="keyword">SELECT</span> cron.schedule(
+    <span class="string">'refresh-mv'</span>,
+    <span class="string">'0 1 * * *'</span>,  <span class="comment">-- Daily at 1 AM</span>
+    <span class="string">$REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily_sales$</span>
+);</code>
+                    </div>
+                    <div class="note">🔄 CONCURRENTLY = no locks, needs unique index</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Advanced Patterns</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Layered MVs</span>
+<span class="keyword">CREATE MATERIALIZED VIEW</span> mv_base <span class="keyword">AS</span>
+<span class="keyword">SELECT</span> month, product_id, <span class="function">SUM</span>(revenue)
+<span class="keyword">FROM</span> orders
+<span class="keyword">GROUP BY</span> 1, 2;
+
+<span class="keyword">CREATE MATERIALIZED VIEW</span> mv_summary <span class="keyword">AS</span>
+<span class="keyword">SELECT</span> month, <span class="function">SUM</span>(revenue)
+<span class="keyword">FROM</span> mv_base
+<span class="keyword">GROUP BY</span> 1;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>When to Use MVs</h3>
+                    <div class="code-block">
+<code><span class="comment">-- ✅ Use when:
+-- - Complex aggregations run often
+-- - Joining many large tables
+-- - Dashboard queries
+-- - Historical data
+
+-- ❌ Avoid when:
+-- - Need real-time data
+-- - Tables change frequently
+-- - Query already fast</span></code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 12: Pivot Tables & Cross Tabs -->
+        <div class="section">
+            <div class="section-header">
+                <h2>12. Pivot Tables & Cross Tabs</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Enable tablefunc Extension</h3>
+                    <div class="code-block">
+<code><span class="keyword">CREATE EXTENSION IF NOT EXISTS</span> tablefunc;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>CROSSTAB - Basic Pivot</h3>
+                    <p>Transform rows into columns.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Prepare data query</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> <span class="function">crosstab</span>(
+    <span class="string">'SELECT product, month, sales 
+     FROM monthly_sales 
+     ORDER BY 1, 2'</span>,
+    <span class="string">'SELECT DISTINCT month 
+     FROM monthly_sales 
+     ORDER BY 1'</span>
+) <span class="keyword">AS</span> ct(
+    product <span class="keyword">VARCHAR</span>,
+    jan <span class="keyword">NUMERIC</span>,
+    feb <span class="keyword">NUMERIC</span>,
+    mar <span class="keyword">NUMERIC</span>
+);
+
+<span class="comment">-- Result transforms this:
+-- Product | Month | Sales
+-- A       | Jan   | 100
+-- A       | Feb   | 150
+-- Into this:
+-- Product | Jan | Feb | Mar
+-- A       | 100 | 150 | NULL</span></code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Dynamic Pivot with FILTER</h3>
+                    <p>Modern approach without extensions.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    product_name,
+    <span class="function">SUM</span>(amount) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> month = <span class="string">'Jan'</span>) <span class="keyword">AS</span> jan,
+    <span class="function">SUM</span>(amount) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> month = <span class="string">'Feb'</span>) <span class="keyword">AS</span> feb,
+    <span class="function">SUM</span>(amount) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> month = <span class="string">'Mar'</span>) <span class="keyword">AS</span> mar,
+    <span class="function">SUM</span>(amount) <span class="keyword">AS</span> total
+<span class="keyword">FROM</span> sales
+<span class="keyword">GROUP BY</span> product_name;
+
+<span class="comment">-- With CASE alternative</span>
+<span class="keyword">SELECT</span>
+    customer_segment,
+    <span class="function">COUNT</span>(*) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> status = <span class="string">'active'</span>) <span class="keyword">AS</span> active,
+    <span class="function">COUNT</span>(*) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> status = <span class="string">'churned'</span>) <span class="keyword">AS</span> churned
+<span class="keyword">FROM</span> customers
+<span class="keyword">GROUP BY</span> customer_segment;</code>
+                    </div>
+                    <div class="note">💡 FILTER clause is cleaner than CASE for pivots</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Multi-Dimensional Pivots</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Pivot by region and product</span>
+<span class="keyword">SELECT</span>
+    region,
+    <span class="function">SUM</span>(qty) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> product = <span class="string">'A'</span>) <span class="keyword">AS</span> product_a,
+    <span class="function">SUM</span>(qty) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> product = <span class="string">'B'</span>) <span class="keyword">AS</span> product_b,
+    <span class="function">AVG</span>(price) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> product = <span class="string">'A'</span>) <span class="keyword">AS</span> avg_price_a,
+    <span class="function">AVG</span>(price) <span class="keyword">FILTER</span> (<span class="keyword">WHERE</span> product = <span class="string">'B'</span>) <span class="keyword">AS</span> avg_price_b
+<span class="keyword">FROM</span> sales
+<span class="keyword">GROUP BY</span> region;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>CROSSTAB with Multiple Values</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Pivot with count and sum</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> <span class="function">crosstab</span>(
+    <span class="string">'SELECT 
+        region, 
+        quarter, 
+        COUNT(*)::text || '':'' || SUM(revenue)::text
+     FROM sales
+     GROUP BY 1, 2
+     ORDER BY 1, 2'</span>
+) <span class="keyword">AS</span> ct(
+    region <span class="keyword">VARCHAR</span>,
+    q1 <span class="keyword">TEXT</span>,
+    q2 <span class="keyword">TEXT</span>,
+    q3 <span class="keyword">TEXT</span>,
+    q4 <span class="keyword">TEXT</span>
+);</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 13: Full-Text Search -->
+        <div class="section">
+            <div class="section-header">
+                <h2>13. Full-Text Search</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Creating Search Vectors</h3>
+                    <p>Convert text to searchable format.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Basic text search</span>
+<span class="keyword">SELECT</span> 
+    title,
+    <span class="function">to_tsvector</span>(<span class="string">'english'</span>, title) <span class="keyword">AS</span> search_vector
+<span class="keyword">FROM</span> articles;
+
+<span class="comment">-- Search with query</span>
+<span class="keyword">SELECT</span> title, content
+<span class="keyword">FROM</span> articles
+<span class="keyword">WHERE</span> <span class="function">to_tsvector</span>(<span class="string">'english'</span>, title || <span class="string">' '</span> || content) 
+      @@ <span class="function">to_tsquery</span>(<span class="string">'english'</span>, <span class="string">'postgresql & analytics'</span>);
+
+<span class="comment">-- With multiple languages</span>
+<span class="keyword">SELECT</span> *
+<span class="keyword">FROM</span> documents
+<span class="keyword">WHERE</span> <span class="function">to_tsvector</span>(<span class="string">'spanish'</span>, content) 
+      @@ <span class="function">to_tsquery</span>(<span class="string">'spanish'</span>, <span class="string">'datos'</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Search Ranking</h3>
+                    <p>Rank results by relevance.</p>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    title,
+    <span class="function">ts_rank</span>(
+        <span class="function">to_tsvector</span>(<span class="string">'english'</span>, content),
+        <span class="function">to_tsquery</span>(<span class="string">'english'</span>, <span class="string">'database & performance'</span>)
+    ) <span class="keyword">AS</span> rank
+<span class="keyword">FROM</span> articles
+<span class="keyword">WHERE</span> <span class="function">to_tsvector</span>(<span class="string">'english'</span>, content) 
+      @@ <span class="function">to_tsquery</span>(<span class="string">'english'</span>, <span class="string">'database & performance'</span>)
+<span class="keyword">ORDER BY</span> rank <span class="keyword">DESC</span>;
+
+<span class="comment">-- Weighted ranking (title more important)</span>
+<span class="keyword">SELECT</span>
+    title,
+    <span class="function">ts_rank</span>(
+        <span class="function">setweight</span>(<span class="function">to_tsvector</span>(<span class="string">'english'</span>, title), <span class="string">'A'</span>) ||
+        <span class="function">setweight</span>(<span class="function">to_tsvector</span>(<span class="string">'english'</span>, content), <span class="string">'B'</span>),
+        <span class="function">to_tsquery</span>(<span class="string">'english'</span>, <span class="string">'search_term'</span>)
+    ) <span class="keyword">AS</span> rank
+<span class="keyword">FROM</span> articles
+<span class="keyword">ORDER BY</span> rank <span class="keyword">DESC</span>;</code>
+                    </div>
+                    <div class="note">🎯 A=highest weight, D=lowest weight</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Advanced Search Queries</h3>
+                    <div class="code-block">
+<code><span class="comment">-- AND search</span>
+<span class="function">to_tsquery</span>(<span class="string">'postgresql & analytics'</span>)
+
+<span class="comment">-- OR search</span>
+<span class="function">to_tsquery</span>(<span class="string">'postgresql | mysql'</span>)
+
+<span class="comment">-- NOT search</span>
+<span class="function">to_tsquery</span>(<span class="string">'database & !mongodb'</span>)
+
+<span class="comment">-- Phrase search</span>
+<span class="function">phraseto_tsquery</span>(<span class="string">'data analysis'</span>)
+
+<span class="comment">-- Prefix search (autocomplete)</span>
+<span class="function">to_tsquery</span>(<span class="string">'postgr:*'</span>)
+
+<span class="comment">-- Plain text to query (auto formats)</span>
+<span class="function">plainto_tsquery</span>(<span class="string">'postgresql data analytics'</span>)</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Stored Search Columns</h3>
+                    <p>Optimize with pre-computed vectors.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Add search column</span>
+<span class="keyword">ALTER TABLE</span> articles 
+<span class="keyword">ADD COLUMN</span> search_vector tsvector;
+
+<span class="comment">-- Populate it</span>
+<span class="keyword">UPDATE</span> articles
+<span class="keyword">SET</span> search_vector = 
+    <span class="function">to_tsvector</span>(<span class="string">'english'</span>, title || <span class="string">' '</span> || content);
+
+<span class="comment">-- Create GIN index</span>
+<span class="keyword">CREATE INDEX</span> idx_articles_search
+<span class="keyword">ON</span> articles <span class="keyword">USING</span> gin(search_vector);
+
+<span class="comment">-- Auto-update with trigger</span>
+<span class="keyword">CREATE TRIGGER</span> tsvector_update 
+<span class="keyword">BEFORE INSERT OR UPDATE ON</span> articles
+<span class="keyword">FOR EACH ROW EXECUTE FUNCTION</span>
+<span class="function">tsvector_update_trigger</span>(
+    search_vector, <span class="string">'pg_catalog.english'</span>, 
+    title, content
+);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Highlighting Results</h3>
+                    <div class="code-block">
+<code><span class="keyword">SELECT</span>
+    title,
+    <span class="function">ts_headline</span>(
+        <span class="string">'english'</span>,
+        content,
+        <span class="function">to_tsquery</span>(<span class="string">'english'</span>, <span class="string">'analytics'</span>),
+        <span class="string">'MaxWords=20, MinWords=10'</span>
+    ) <span class="keyword">AS</span> snippet
+<span class="keyword">FROM</span> articles
+<span class="keyword">WHERE</span> search_vector @@ <span class="function">to_tsquery</span>(<span class="string">'analytics'</span>);</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 14: Geographic Data -->
+        <div class="section">
+            <div class="section-header">
+                <h2>14. Geographic Data (PostGIS)</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Enable PostGIS</h3>
+                    <div class="code-block">
+<code><span class="keyword">CREATE EXTENSION IF NOT EXISTS</span> postgis;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Creating Geographic Columns</h3>
+                    <p>Store points, lines, and polygons.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Add location column</span>
+<span class="keyword">ALTER TABLE</span> stores
+<span class="keyword">ADD COLUMN</span> location geometry(POINT, 4326);
+
+<span class="comment">-- Insert point (longitude, latitude)</span>
+<span class="keyword">UPDATE</span> stores
+<span class="keyword">SET</span> location = ST_SetSRID(
+    ST_MakePoint(-74.0060, 40.7128),
+    4326
+)
+<span class="keyword">WHERE</span> store_id = 1;
+
+<span class="comment">-- From text</span>
+<span class="keyword">UPDATE</span> stores
+<span class="keyword">SET</span> location = ST_GeomFromText(
+    <span class="string">'POINT(-74.0060 40.7128)'</span>, 
+    4326
+);</code>
+                    </div>
+                    <div class="note">🌍 4326 = WGS84 (standard GPS coordinates)</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Distance Calculations</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Find nearby stores (in meters)</span>
+<span class="keyword">SELECT</span>
+    store_name,
+    ST_Distance(
+        location::geography,
+        ST_SetSRID(ST_MakePoint(-74.0060, 40.7128), 4326)::geography
+    ) <span class="keyword">AS</span> distance_meters
+<span class="keyword">FROM</span> stores
+<span class="keyword">WHERE</span> ST_DWithin(
+    location::geography,
+    ST_SetSRID(ST_MakePoint(-74.0060, 40.7128), 4326)::geography,
+    5000  <span class="comment">-- 5km radius</span>
+)
+<span class="keyword">ORDER BY</span> distance_meters;
+
+<span class="comment">-- Distance in kilometers</span>
+<span class="keyword">SELECT</span>
+    ST_Distance(
+        location::geography,
+        target::geography
+    ) / 1000 <span class="keyword">AS</span> km
+<span class="keyword">FROM</span> stores;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Spatial Queries</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Points within polygon</span>
+<span class="keyword">SELECT</span> customer_id
+<span class="keyword">FROM</span> customers
+<span class="keyword">WHERE</span> ST_Within(
+    location,
+    ST_GeomFromText(<span class="string">'POLYGON((
+        -74.1 40.7, -74.0 40.7,
+        -74.0 40.8, -74.1 40.8,
+        -74.1 40.7
+    ))'</span>, 4326)
+);
+
+<span class="comment">-- Closest store to customer</span>
+<span class="keyword">SELECT DISTINCT ON</span> (c.customer_id)
+    c.customer_id,
+    s.store_name,
+    ST_Distance(c.location::geography, s.location::geography) <span class="keyword">AS</span> distance
+<span class="keyword">FROM</span> customers c
+<span class="keyword">CROSS JOIN</span> stores s
+<span class="keyword">ORDER BY</span> c.customer_id, distance;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Spatial Indexing</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Create spatial index (GIST)</span>
+<span class="keyword">CREATE INDEX</span> idx_stores_location
+<span class="keyword">ON</span> stores <span class="keyword">USING</span> gist(location);
+
+<span class="comment">-- Analyze spatial data</span>
+<span class="keyword">SELECT</span>
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> total_stores,
+    ST_Extent(location) <span class="keyword">AS</span> bounding_box,
+    ST_AsText(ST_Centroid(ST_Collect(location))) <span class="keyword">AS</span> center
+<span class="keyword">FROM</span> stores;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Common Analytics Queries</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Heat map data (aggregate by grid)</span>
+<span class="keyword">SELECT</span>
+    ST_SnapToGrid(location, 0.01) <span class="keyword">AS</span> grid_cell,
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> customer_count
+<span class="keyword">FROM</span> customers
+<span class="keyword">GROUP BY</span> grid_cell;
+
+<span class="comment">-- Store coverage analysis</span>
+<span class="keyword">SELECT</span>
+    s.store_name,
+    <span class="function">COUNT</span>(c.customer_id) <span class="keyword">AS</span> customers_within_5km
+<span class="keyword">FROM</span> stores s
+<span class="keyword">LEFT JOIN</span> customers c
+    <span class="keyword">ON</span> ST_DWithin(
+        s.location::geography,
+        c.location::geography,
+        5000
+    )
+<span class="keyword">GROUP BY</span> s.store_id, s.store_name;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Section 15: Array Operations -->
+        <div class="section">
+            <div class="section-header">
+                <h2>15. Array Operations</h2>
+                <span class="toggle">▼</span>
+            </div>
+            <div class="section-content">
+                <div class="subsection">
+                    <h3>Creating & Querying Arrays</h3>
+                    <p>Work with multi-value columns.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Create table with array</span>
+<span class="keyword">CREATE TABLE</span> products (
+    id <span class="keyword">SERIAL PRIMARY KEY</span>,
+    name <span class="keyword">VARCHAR</span>,
+    tags <span class="keyword">TEXT[]</span>,
+    prices <span class="keyword">NUMERIC[]</span>
+);
+
+<span class="comment">-- Insert array data</span>
+<span class="keyword">INSERT INTO</span> products (name, tags, prices)
+<span class="keyword">VALUES</span> (
+    <span class="string">'Laptop'</span>,
+    <span class="keyword">ARRAY</span>[<span class="string">'electronics'</span>, <span class="string">'computers'</span>, <span class="string">'portable'</span>],
+    <span class="keyword">ARRAY</span>[999.99, 1299.99, 1499.99]
+);
+
+<span class="comment">-- Alternative syntax</span>
+<span class="keyword">INSERT INTO</span> products (name, tags)
+<span class="keyword">VALUES</span> (<span class="string">'Phone'</span>, <span class="string">'{mobile,tech,5g}'</span>);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Array Operators</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Check if array contains value</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> products
+<span class="keyword">WHERE</span> <span class="string">'electronics'</span> = <span class="keyword">ANY</span>(tags);
+
+<span class="comment">-- Check if array contains all values</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> products
+<span class="keyword">WHERE</span> tags @> <span class="keyword">ARRAY</span>[<span class="string">'electronics'</span>, <span class="string">'portable'</span>];
+
+<span class="comment">-- Check if arrays overlap</span>
+<span class="keyword">SELECT</span> * <span class="keyword">FROM</span> products
+<span class="keyword">WHERE</span> tags && <span class="keyword">ARRAY</span>[<span class="string">'tech'</span>, <span class="string">'gadget'</span>];
+
+<span class="comment">-- Array concatenation</span>
+<span class="keyword">SELECT</span> tags || <span class="keyword">ARRAY</span>[<span class="string">'new'</span>] <span class="keyword">AS</span> updated_tags
+<span class="keyword">FROM</span> products;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Array Functions</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Array length</span>
+<span class="keyword">SELECT</span> 
+    name,
+    <span class="function">array_length</span>(tags, 1) <span class="keyword">AS</span> tag_count
+<span class="keyword">FROM</span> products;
+
+<span class="comment">-- Access array elements (1-indexed!)</span>
+<span class="keyword">SELECT</span> 
+    name,
+    tags[1] <span class="keyword">AS</span> first_tag,
+    prices[<span class="function">array_length</span>(prices, 1)] <span class="keyword">AS</span> max_price
+<span class="keyword">FROM</span> products;
+
+<span class="comment">-- Array slice</span>
+<span class="keyword">SELECT</span> tags[1:2] <span class="keyword">AS</span> first_two_tags
+<span class="keyword">FROM</span> products;
+
+<span class="comment">-- Array position</span>
+<span class="keyword">SELECT</span> <span class="function">array_position</span>(tags, <span class="string">'electronics'</span>)
+<span class="keyword">FROM</span> products;</code>
+                    </div>
+                    <div class="note">⚠️ PostgreSQL arrays are 1-indexed, not 0-indexed!</div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Unnesting Arrays</h3>
+                    <p>Convert arrays to rows.</p>
+                    <div class="code-block">
+<code><span class="comment">-- Unnest single array</span>
+<span class="keyword">SELECT</span>
+    name,
+    <span class="function">unnest</span>(tags) <span class="keyword">AS</span> tag
+<span class="keyword">FROM</span> products;
+
+<span class="comment">-- Unnest with ordinality (position)</span>
+<span class="keyword">SELECT</span>
+    name,
+    tag,
+    position
+<span class="keyword">FROM</span> products,
+    <span class="function">unnest</span>(tags) <span class="keyword">WITH ORDINALITY AS</span> u(tag, position);
+
+<span class="comment">-- Unnest multiple arrays together</span>
+<span class="keyword">SELECT</span>
+    name,
+    tag,
+    price
+<span class="keyword">FROM</span> products,
+    <span class="function">unnest</span>(tags, prices) <span class="keyword">AS</span> u(tag, price);</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Array Aggregation</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Collect values into array</span>
+<span class="keyword">SELECT</span>
+    category,
+    <span class="function">array_agg</span>(product_name) <span class="keyword">AS</span> products,
+    <span class="function">array_agg</span>(price <span class="keyword">ORDER BY</span> price <span class="keyword">DESC</span>) <span class="keyword">AS</span> prices
+<span class="keyword">FROM</span> products
+<span class="keyword">GROUP BY</span> category;
+
+<span class="comment">-- Remove duplicates</span>
+<span class="keyword">SELECT</span>
+    <span class="function">array_agg</span>(<span class="keyword">DISTINCT</span> tag) <span class="keyword">AS</span> unique_tags
+<span class="keyword">FROM</span> products, <span class="function">unnest</span>(tags) <span class="keyword">AS</span> tag;
+
+<span class="comment">-- String aggregation (similar to array_agg)</span>
+<span class="keyword">SELECT</span>
+    category,
+    <span class="function">string_agg</span>(product_name, <span class="string">', '</span>) <span class="keyword">AS</span> product_list
+<span class="keyword">FROM</span> products
+<span class="keyword">GROUP BY</span> category;</code>
+                    </div>
+                </div>
+                
+                <div class="subsection">
+                    <h3>Array Analytics</h3>
+                    <div class="code-block">
+<code><span class="comment">-- Most common tags</span>
+<span class="keyword">SELECT</span>
+    tag,
+    <span class="function">COUNT</span>(*) <span class="keyword">AS</span> frequency
+<span class="keyword">FROM</span> products, <span class="function">unnest</span>(tags) <span class="keyword">AS</span> tag
+<span class="keyword">GROUP BY</span> tag
+<span class="keyword">ORDER BY</span> frequency <span class="keyword">DESC</span>
+<span class="keyword">LIMIT</span> 10;
+
+<span class="comment">-- Products with most tags</span>
+<span class="keyword">SELECT</span>
+    name,
+    <span class="function">array_length</span>(tags, 1) <span class="keyword">AS</span> tag_count
+<span class="keyword">FROM</span> products
+<span class="keyword">ORDER BY</span> tag_count <span class="keyword">DESC</span>;
+
+<span class="comment">-- Average array length</span>
+<span class="keyword">SELECT</span>
+    <span class="function">AVG</span>(<span class="function">array_length</span>(tags, 1)) <span class="keyword">AS</span> avg_tags_per_product
+<span class="keyword">FROM</span> products;</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        document.querySelectorAll('.section-header').forEach(header => {
+            header.addEventListener('click', () => {
+                const section = header.parentElement;
+                section.classList.toggle('active');
+            });
+        });
+        
+        // Auto-expand first section
+        document.querySelector('.section').classList.add('active');
+    </script>
+</body>
+</html>
